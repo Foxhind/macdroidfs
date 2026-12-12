@@ -4,6 +4,7 @@ import SwiftUI
 /// The Settings window (⌘,).
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(LocalNetworkMonitor.self) private var localNetwork
 
     var body: some View {
         @Bindable var settings = settings
@@ -38,10 +39,37 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            Section {
+                LabeledContent("Local network access") {
+                    switch localNetwork.status {
+                    case .allowed:
+                        Text("Allowed")
+                            .foregroundStyle(.green)
+                    case .denied:
+                        Text("Not Allowed")
+                            .foregroundStyle(.orange)
+                    case .checking:
+                        Text("Checking…")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if localNetwork.status == .denied {
+                    HStack {
+                        Text("Allow MacDroidFS in System Settings to discover ADB devices over Wi-Fi.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Open Local Network Settings") { localNetwork.openSystemSettings() }
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { settings.refreshLaunchAtLogin() }
+        .onAppear {
+            settings.refreshLaunchAtLogin()
+            localNetwork.refresh()
+        }
     }
 }

@@ -42,9 +42,28 @@ struct MainView: View {
 /// The device list, or what stands in its place.
 struct DevicesView: View {
     @Environment(DaemonController.self) private var daemon
+    @Environment(LocalNetworkMonitor.self) private var localNetwork
 
     var body: some View {
         content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if localNetwork.status == .denied {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .foregroundStyle(.orange)
+                            Text("Local network access is off. Wireless ADB devices cannot be discovered.")
+                                .font(.callout)
+                            Spacer()
+                            Button("Open Settings") { localNetwork.openSystemSettings() }
+                        }
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                        .background(Color.orange.opacity(0.10))
+                        Divider()
+                    }
+                }
+            }
             .navigationTitle("Devices")
     }
 

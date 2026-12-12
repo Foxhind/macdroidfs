@@ -252,11 +252,14 @@ func TestScanSubnet(t *testing.T) {
 		return ip == netip.MustParseAddr("192.168.1.3")
 	}
 
-	scanSubnet(context.Background(), sub, 5555, 16, 1, dial, skip, func(ep Endpoint) {
+	stats := scanSubnet(context.Background(), sub, 5555, 16, 1, dial, skip, func(ep Endpoint) {
 		mu.Lock()
 		found = append(found, ep)
 		mu.Unlock()
 	})
+	if stats != (scanStats{Probed: 4, Skipped: 1, Found: 1}) {
+		t.Fatalf("stats = %+v, want {Probed:4 Skipped:1 Found:1}", stats)
+	}
 
 	wantProbed := []string{
 		"192.168.1.5:5555",

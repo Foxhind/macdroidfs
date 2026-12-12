@@ -1,6 +1,7 @@
 package adbnet
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -223,11 +225,13 @@ func TestDiscovererSerialFilter(t *testing.T) {
 
 func TestDiscovererRun(t *testing.T) {
 	mock := &mockConnector{}
+	var logBuf bytes.Buffer
+	var logMu sync.Mutex
 	d := New(mock, Config{
 		MDNS:         true,
 		SubnetScan:   true,
 		ScanInterval: time.Hour,
-		Log:          log.New(io.Discard, "", 0),
+		Log: log.New(syncWriter{mu: &logMu, buf: &logBuf}, "", 0),
 	})
 	d.mdnsRunner = func(ctx context.Context, _ *log.Logger, onFound func(Endpoint)) {
 		onFound(Endpoint{
@@ -261,4 +265,30 @@ func TestDiscovererRun(t *testing.T) {
 	if !slices.Equal(connects, []string{"192.168.1.44:41234"}) {
 		t.Fatalf("connects = %v, want [192.168.1.44:41234]", connects)
 	}
+
+	logMu.Lock()
+	logs := logBuf.String()
+	logMu.Unlock()
+	for _, want := range []string{
+		"adb discovery: started",
+		"adb scan: 192.168.1.8/30 on en0 from 192.168.1.10",
+		"adb scan: pass done (1 probed, 0 skipped, 0 open across 1 subnets",
+		"adb discovery: connecting to 192.168.1.44:41234",
+		"adb discovery: connected to 192.168.1.44:41234",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("missing log substring %q in:\n%s", want, logs)
+		}
+	}
+}
+
+type syncWriter struct {
+	mu  *sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (w syncWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
 }

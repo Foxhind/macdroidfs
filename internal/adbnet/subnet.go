@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -364,6 +365,12 @@ func BidirectionalIPs(localIP netip.Addr, prefix netip.Prefix, maxHosts int) []n
 
 type dialFunc func(ctx context.Context, addr string) (net.Conn, error)
 
+type scanStats struct {
+	Probed  int
+	Skipped int
+	Found   int
+}
+
 func scanSubnet(
 	ctx context.Context,
 	s Subnet,
@@ -373,10 +380,10 @@ func scanSubnet(
 	dial dialFunc,
 	skip func(netip.Addr) bool,
 	onFound func(Endpoint),
-) {
+) scanStats {
 	targets := BidirectionalIPs(s.LocalIP, s.Prefix, maxHosts)
 	if len(targets) == 0 {
-		return
+		return scanStats{}
 	}
 	if workers <= 0 {
 		workers = defaultScanWorkers
@@ -385,6 +392,7 @@ func scanSubnet(
 		workers = len(targets)
 	}
 
+	var probed, skipped, found atomic.Int64
 	jobs := make(chan netip.Addr)
 	var wg sync.WaitGroup
 	for range workers {
@@ -396,8 +404,10 @@ func scanSubnet(
 					return
 				}
 				if skip != nil && skip(ip) {
+					skipped.Add(1)
 					continue
 				}
+				probed.Add(1)
 				addr := net.JoinHostPort(ip.String(), strconv.Itoa(port))
 				dctx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
 				conn, err := dial(dctx, addr)
@@ -406,6 +416,7 @@ func scanSubnet(
 					continue
 				}
 				conn.Close()
+				found.Add(1)
 				// Give adbd a moment to return to accept() before adb connect dials it.
 				t := time.NewTimer(30 * time.Millisecond)
 				select {
@@ -428,10 +439,19 @@ func scanSubnet(
 		case <-ctx.Done():
 			close(jobs)
 			wg.Wait()
-			return
+			return scanStats{
+				Probed:  int(probed.Load()),
+				Skipped: int(skipped.Load()),
+				Found:   int(found.Load()),
+			}
 		case jobs <- ip:
 		}
 	}
 	close(jobs)
 	wg.Wait()
+	return scanStats{
+		Probed:  int(probed.Load()),
+		Skipped: int(skipped.Load()),
+		Found:   int(found.Load()),
+	}
 }

@@ -71,7 +71,9 @@ The app runs the daemon from its bundle (as `macdroidfsd`) with `-control` and
 Quitting the app unmounts every volume. Only one daemon runs at a time: stop a
 `macdroidfs` started from the terminal before opening the app.
 
-`make app` signs the bundle ad hoc, for the Mac it was built on.
+`make app` signs the bundle with a Developer ID Application or Apple Development
+certificate from the keychain when available (falling back to ad hoc), for the
+Mac it was built on.
 
 ### Release DMG
 

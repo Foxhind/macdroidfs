@@ -57,6 +57,7 @@ type Discoverer struct {
 	connecting   map[string]bool
 	failUntil    map[string]failState
 	lastMDNSAddr map[string]string
+	loggedSkip   map[string]bool
 
 	sem         chan struct{}
 	nowFunc     func() time.Time
@@ -82,6 +83,7 @@ func New(connector ADBConnector, cfg Config) *Discoverer {
 		connecting:   map[string]bool{},
 		failUntil:    map[string]failState{},
 		lastMDNSAddr: map[string]string{},
+		loggedSkip:   map[string]bool{},
 		sem:          make(chan struct{}, defaultConnectWorkers),
 		nowFunc: time.Now,
 		dial: func(ctx context.Context, addr string) (net.Conn, error) {
@@ -102,6 +104,24 @@ func (d *Discoverer) now() time.Time {
 func (d *Discoverer) logf(format string, args ...any) {
 	if d.cfg.Log != nil {
 		d.cfg.Log.Printf(format, args...)
+	}
+}
+
+func onOff(v bool) string {
+	if v {
+		return "on"
+	}
+	return "off"
+}
+
+func epDesc(ep Endpoint) string {
+	switch {
+	case ep.Source == "mdns" && ep.Instance != "":
+		return ep.Source + ", " + ep.Instance
+	case ep.Iface != "":
+		return ep.Source + " on " + ep.Iface
+	default:
+		return ep.Source
 	}
 }
 
@@ -135,6 +155,11 @@ func (d *Discoverer) UpdateDevices(list []adb.Device) {
 	for serial := range d.offlineSince {
 		if !nowOffline[serial] {
 			delete(d.offlineSince, serial)
+		}
+	}
+	for key := range d.loggedSkip {
+		if !activeMDNS[key] {
+			delete(d.loggedSkip, key)
 		}
 	}
 	d.activeAddrs = activeAddrs
@@ -200,8 +225,17 @@ func (d *Discoverer) handleEndpoint(ctx context.Context, ep Endpoint) {
 
 	var needDisconnect bool
 	d.mu.Lock()
-	if d.activeAddrs[ep.Addr] || (mdnsKey != "" && d.activeMDNS[mdnsKey]) {
+	if d.activeAddrs[ep.Addr] {
 		d.mu.Unlock()
+		return
+	}
+	if mdnsKey != "" && d.activeMDNS[mdnsKey] {
+		shouldLog := !d.loggedSkip[mdnsKey]
+		d.loggedSkip[mdnsKey] = true
+		d.mu.Unlock()
+		if shouldLog {
+			d.logf("adb discovery: skipping %s (%s already connected in adb)", ep.Addr, ep.Instance)
+		}
 		return
 	}
 	if mdnsKey != "" {
@@ -244,11 +278,13 @@ func (d *Discoverer) handleEndpoint(ctx context.Context, ep Endpoint) {
 	}()
 
 	if needDisconnect {
+		d.logf("adb discovery: reconnecting offline device %s", ep.Addr)
 		dctx, dcancel := context.WithTimeout(ctx, connectOperationTimeout)
 		_ = d.adb.Disconnect(dctx, ep.Addr)
 		dcancel()
 	}
 
+	d.logf("adb discovery: connecting to %s (%s)", ep.Addr, epDesc(ep))
 	cctx, cancel := context.WithTimeout(ctx, connectOperationTimeout)
 	msg, err := d.adb.Connect(cctx, ep.Addr)
 	cancel()
@@ -270,7 +306,7 @@ func (d *Discoverer) handleEndpoint(ctx context.Context, ep Endpoint) {
 		d.failUntil[ep.Addr] = fs
 		d.mu.Unlock()
 		if shouldLog {
-			d.logf("adb discovery: %v", err)
+			d.logf("adb discovery: %v (retrying after %s)", err, fs.backoff)
 		}
 		return
 	}
@@ -286,14 +322,7 @@ func (d *Discoverer) handleEndpoint(ctx context.Context, ep Endpoint) {
 	if summary == "" {
 		summary = "connected to " + ep.Addr
 	}
-	switch {
-	case ep.Source == "mdns" && ep.Instance != "":
-		d.logf("adb discovery: %s (%s, %s)", summary, ep.Source, ep.Instance)
-	case ep.Iface != "":
-		d.logf("adb discovery: %s (%s on %s)", summary, ep.Source, ep.Iface)
-	default:
-		d.logf("adb discovery: %s (%s)", summary, ep.Source)
-	}
+	d.logf("adb discovery: %s (%s)", summary, epDesc(ep))
 }
 
 // Run starts enabled discovery mechanisms (mDNS and/or subnet scanning) and
@@ -303,6 +332,8 @@ func (d *Discoverer) Run(ctx context.Context) {
 		<-ctx.Done()
 		return
 	}
+	d.logf("adb discovery: started (mDNS: %s, subnet scan: %s, port %d)",
+		onOff(d.cfg.MDNS), onOff(d.cfg.SubnetScan), d.cfg.Port)
 
 	foundCh := make(chan Endpoint, 64)
 	emit := func(ep Endpoint) {
@@ -354,16 +385,43 @@ func (d *Discoverer) runSubnetLoop(ctx context.Context, emit func(Endpoint)) {
 		if d.subnetScanAllowed() {
 			subnets, ownIPs, err := d.subnetsFunc(ctx)
 			if err != nil {
-				d.logf("adb discovery: list subnets: %v", err)
+				d.logf("adb scan: list subnets: %v", err)
+			} else if len(subnets) == 0 {
+				d.logf("adb scan: no local IPv4 subnets to scan")
 			} else {
+				passStart := time.Now()
+				var totalProbed, totalSkipped, totalFound int
 				skip := func(ip netip.Addr) bool {
 					return d.shouldSkipProbe(ip, ownIPs)
+				}
+				onFound := func(ep Endpoint) {
+					d.logf("adb scan: found open port %s on %s", ep.Addr, ep.Iface)
+					emit(ep)
 				}
 				for _, s := range subnets {
 					if ctx.Err() != nil {
 						return
 					}
-					scanSubnet(ctx, s, d.cfg.Port, defaultMaxHostsPerSubnet, defaultScanWorkers, d.dial, skip, emit)
+					targetCount := len(BidirectionalIPs(s.LocalIP, s.Prefix, defaultMaxHostsPerSubnet))
+					switch {
+					case s.Default && s.Gateway.IsValid():
+						d.logf("adb scan: %s on %s from %s (±, %d hosts, default gateway %s)",
+							s.Prefix, s.Iface, s.LocalIP, targetCount, s.Gateway)
+					case s.Default:
+						d.logf("adb scan: %s on %s from %s (±, %d hosts, default route)",
+							s.Prefix, s.Iface, s.LocalIP, targetCount)
+					default:
+						d.logf("adb scan: %s on %s from %s (±, %d hosts)",
+							s.Prefix, s.Iface, s.LocalIP, targetCount)
+					}
+					st := scanSubnet(ctx, s, d.cfg.Port, defaultMaxHostsPerSubnet, defaultScanWorkers, d.dial, skip, onFound)
+					totalProbed += st.Probed
+					totalSkipped += st.Skipped
+					totalFound += st.Found
+				}
+				if ctx.Err() == nil {
+					d.logf("adb scan: pass done (%d probed, %d skipped, %d open across %d subnets in %s)",
+						totalProbed, totalSkipped, totalFound, len(subnets), time.Since(passStart).Round(time.Millisecond))
 				}
 			}
 		}

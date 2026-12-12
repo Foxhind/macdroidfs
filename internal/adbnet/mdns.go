@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -375,6 +376,24 @@ func (c *mdnsCache) ingest(pkt dnsPacket, now time.Time) ([]Endpoint, []dnsQuest
 	return endpoints, followUps
 }
 
+func (c *mdnsCache) hasServiceInstance(serviceShort, instance string) bool {
+	svcLower := strings.ToLower(serviceShort) + ".local."
+	instMap := c.ptrs[svcLower]
+	for instLower, ptr := range instMap {
+		if !strings.EqualFold(instanceShortName(ptr.Instance, svcLower), instance) {
+			continue
+		}
+		srv, ok := c.srvs[instLower]
+		if !ok || srv.Port == 0 || srv.Target == "" {
+			continue
+		}
+		if _, ok := c.pickAddr(strings.ToLower(srv.Target)); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *mdnsCache) applyRR(rr dnsRR, now time.Time) {
 	nameLower := strings.ToLower(rr.Name)
 	cacheFlush := rr.Class&0x8000 != 0
@@ -657,7 +676,7 @@ func runMDNS(ctx context.Context, logger *log.Logger, onFound func(Endpoint)) {
 		if !bound5353 && logger != nil {
 			logger.Printf("adb mdns: port 5353 unavailable, using ephemeral fallback socket")
 		}
-		runMDNSSession(ctx, uc, onFound)
+		runMDNSSession(ctx, uc, bound5353, logger, onFound)
 		uc.Close()
 		if ctx.Err() != nil {
 			return
@@ -672,7 +691,18 @@ func runMDNS(ctx context.Context, logger *log.Logger, onFound func(Endpoint)) {
 	}
 }
 
-func runMDNSSession(ctx context.Context, uc *net.UDPConn, onFound func(Endpoint)) {
+func formatIPAddrs(addrs []netip.Addr) string {
+	if len(addrs) == 0 {
+		return "default"
+	}
+	parts := make([]string, len(addrs))
+	for i, a := range addrs {
+		parts[i] = a.String()
+	}
+	return strings.Join(parts, ", ")
+}
+
+func runMDNSSession(ctx context.Context, uc *net.UDPConn, bound5353 bool, logger *log.Logger, onFound func(Endpoint)) {
 	stop := context.AfterFunc(ctx, func() { uc.Close() })
 	defer stop()
 
@@ -682,11 +712,22 @@ func runMDNSSession(ctx context.Context, uc *net.UDPConn, onFound func(Endpoint)
 		joined = map[netip.Addr]bool{}
 	)
 	ifAddrs := joinMDNSGroups(uc, joined)
+	if logger != nil {
+		sockDesc := ":5353"
+		if !bound5353 {
+			sockDesc = "ephemeral socket"
+		}
+		logger.Printf("adb mdns: listening on %s for _adb-tls-connect._tcp, _adb._tcp (interfaces: %s)", sockDesc, formatIPAddrs(ifAddrs))
+	}
 	getIfAddrs := func(refresh bool) []netip.Addr {
 		ifMu.Lock()
 		defer ifMu.Unlock()
 		if refresh {
-			ifAddrs = joinMDNSGroups(uc, joined)
+			next := joinMDNSGroups(uc, joined)
+			if logger != nil && !slices.Equal(next, ifAddrs) {
+				logger.Printf("adb mdns: interfaces updated (%s)", formatIPAddrs(next))
+			}
+			ifAddrs = next
 		}
 		return ifAddrs
 	}
@@ -725,6 +766,7 @@ func runMDNSSession(ctx context.Context, uc *net.UDPConn, onFound func(Endpoint)
 	}()
 
 	cache := newMDNSCache()
+	announced := map[string]Endpoint{}
 	buf := make([]byte, 8192)
 	for {
 		n, _, err := uc.ReadFromUDP(buf)
@@ -739,7 +781,22 @@ func runMDNSSession(ctx context.Context, uc *net.UDPConn, onFound func(Endpoint)
 		if len(followUps) > 0 {
 			sendMDNSQuery(uc, &sendMu, getIfAddrs(false), followUps...)
 		}
+		if pkt.isResponse() && logger != nil {
+			for key, prev := range announced {
+				if !cache.hasServiceInstance(prev.Service, prev.Instance) {
+					logger.Printf("adb mdns: lost %s (%s, %s)", prev.Addr, prev.Service, prev.Instance)
+					delete(announced, key)
+				}
+			}
+		}
 		for _, ep := range endpoints {
+			key := strings.ToLower(ep.Service + "\x00" + ep.Instance)
+			if prev, ok := announced[key]; !ok || prev.Addr != ep.Addr {
+				if logger != nil {
+					logger.Printf("adb mdns: found %s (%s, %s)", ep.Addr, ep.Service, ep.Instance)
+				}
+				announced[key] = ep
+			}
 			onFound(ep)
 		}
 	}

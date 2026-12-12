@@ -24,9 +24,14 @@ build-nomtp: agents
 	CGO_ENABLED=0 go build -tags nomtp -trimpath -ldflags '$(LDFLAGS)' -o bin/macdroidfs ./cmd/macdroidfs
 
 # The MacDroidFS app (SwiftUI) with the daemon inside: bin/MacDroidFS.app.
-# Needs Xcode. The bundle is signed ad hoc, for this Mac only. The daemon is
-# renamed macdroidfsd inside it: APFS is case-insensitive, and "macdroidfs" would
-# overwrite the app's own "MacDroidFS" executable.
+# Needs Xcode. Signs with a Developer ID Application or Apple Development
+# certificate from the keychain when available (falling back to ad hoc), without
+# hardened runtime so the Homebrew-linked libusb dylib loads on this Mac. The
+# daemon is renamed macdroidfsd inside it: APFS is case-insensitive, and
+# "macdroidfs" would overwrite the app's own "MacDroidFS" executable.
+SIGN_ID        ?= $(shell security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)
+APP_SIGN_ID    ?= $(or $(SIGN_ID),$(shell security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -1),-)
+
 app: build
 	cd gui && swift build -c release
 	rm -rf bin/MacDroidFS.app
@@ -38,8 +43,8 @@ app: build
 	xcrun actool gui/Resources/AppIcon.icon --compile bin/MacDroidFS.app/Contents/Resources \
 		--app-icon AppIcon --platform macosx --minimum-deployment-target 15.0 \
 		--output-partial-info-plist gui/.build/AppIcon-partial.plist >/dev/null
-	codesign --force --sign - bin/MacDroidFS.app/Contents/MacOS/macdroidfsd
-	codesign --force --sign - bin/MacDroidFS.app
+	codesign --force --sign "$(APP_SIGN_ID)" bin/MacDroidFS.app/Contents/MacOS/macdroidfsd
+	codesign --force --sign "$(APP_SIGN_ID)" bin/MacDroidFS.app
 
 # ---- Release: a universal (arm64 + x86_64) app in a drag-to-Applications DMG.
 #
@@ -58,7 +63,6 @@ DIST_APP       := $(DIST)/MacDroidFS.app
 DMG            := $(DIST)/MacDroidFS-$(VERSION).dmg
 LIBUSB_PREFIX  := $(abspath $(DIST))/libusb
 LIBUSB_DYLIB   := $(LIBUSB_PREFIX)/lib/libusb-1.0.0.dylib
-SIGN_ID        ?= $(shell security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)
 NOTARY_PROFILE ?=
 SWIFT_ARCHS    := --arch arm64 --arch x86_64
 

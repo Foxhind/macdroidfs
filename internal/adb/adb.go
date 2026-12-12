@@ -25,6 +25,7 @@ const stepTimeout = 10 * time.Second
 type Client struct {
 	Addr string
 
+	dialFunc  func(context.Context) (net.Conn, error) // test hook
 	startMu   sync.Mutex
 	lastStart time.Time
 }
@@ -91,6 +92,9 @@ func (c *Client) startServer(ctx context.Context) error {
 }
 
 func (c *Client) dial(ctx context.Context) (net.Conn, error) {
+	if c.dialFunc != nil {
+		return c.dialFunc(ctx)
+	}
 	d := net.Dialer{Timeout: 3 * time.Second}
 	conn, err := d.DialContext(ctx, "tcp", c.Addr)
 	if err == nil {
@@ -204,6 +208,66 @@ func (c *Client) Track(ctx context.Context, fn func([]Device)) error {
 		}
 		fn(parseDevices(s))
 	}
+}
+
+// Connect asks the adb server to connect to a network device at addr (host:port).
+// It returns the server's status message. Reachable devices that are already
+// connected or awaiting user authorization ("failed to authenticate to ...")
+// return a nil error because adb now tracks them in its device list.
+func (c *Client) Connect(ctx context.Context, addr string) (string, error) {
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	if err := request(conn, "host:connect:"+addr); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", err
+	}
+	conn.SetDeadline(time.Now().Add(stepTimeout))
+	msg, err := readHexBlock(conn)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", err
+	}
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if strings.HasPrefix(lower, "connected to ") ||
+		strings.HasPrefix(lower, "already connected to ") ||
+		strings.HasPrefix(lower, "failed to authenticate to ") {
+		return msg, nil
+	}
+	return msg, fmt.Errorf("adb connect %s: %s", addr, strings.TrimSpace(msg))
+}
+
+// Disconnect asks the adb server to drop a network device at addr (host:port).
+func (c *Client) Disconnect(ctx context.Context, addr string) error {
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	if err := request(conn, "host:disconnect:"+addr); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	conn.SetDeadline(time.Now().Add(stepTimeout))
+	if _, err := readHexBlock(conn); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	return nil
 }
 
 // Open connects to a service on the device (e.g. "exec:cmd", "sync:"). The

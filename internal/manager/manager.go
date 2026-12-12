@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Foxhind/macdroidfs/internal/adb"
+	"github.com/Foxhind/macdroidfs/internal/adbnet"
 	"github.com/Foxhind/macdroidfs/internal/device"
 	"github.com/Foxhind/macdroidfs/internal/mount"
 	"github.com/Foxhind/macdroidfs/internal/mtp"
@@ -43,6 +44,8 @@ type Config struct {
 	ReadOnly        bool
 	KeepMacMetadata bool
 	KeepPTPCamerad  bool // never ask macOS's camera helper to let go of a device
+	NoMDNS          bool // do not discover ADB devices via mDNS
+	NoSubnetScan    bool // do not scan local subnets for ADB on port 5555
 	Open            bool // reveal the volume in Finder after mounting
 	Trace           bool // log every NFS request
 	Log             *log.Logger
@@ -60,8 +63,9 @@ type mtpSeen struct {
 // Manager tracks the devices seen over adb and USB and runs one mounted
 // unit per device.
 type Manager struct {
-	cfg Config
-	adb *adb.Client
+	cfg      Config
+	adb      *adb.Client
+	discover *adbnet.Discoverer
 
 	mu       sync.Mutex
 	units    map[string]*unit      // "adb:<serial>" / "mtp:<id>"
@@ -75,8 +79,16 @@ func New(cfg Config) *Manager {
 	if cfg.Mode == "" {
 		cfg.Mode = "auto"
 	}
+	client := adb.New()
 	return &Manager{
-		cfg: cfg, adb: adb.New(),
+		cfg: cfg,
+		adb: client,
+		discover: adbnet.New(client, adbnet.Config{
+			MDNS:       !cfg.NoMDNS,
+			SubnetScan: !cfg.NoSubnetScan,
+			Serial:     cfg.Serial,
+			Log:        cfg.Log,
+		}),
 		units: map[string]*unit{}, adbReady: map[string]adb.Device{},
 		mtpNow: map[string]mtpSeen{}, hinted: map[string]string{},
 	}
@@ -120,6 +132,13 @@ func (m *Manager) Run(ctx context.Context) error {
 			defer wg.Done()
 			m.watchADB(ctx)
 		}()
+		if !m.cfg.NoMDNS || !m.cfg.NoSubnetScan {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				m.discover.Run(ctx)
+			}()
+		}
 	}
 	if useMTP {
 		wg.Add(1)
@@ -170,6 +189,9 @@ func (m *Manager) watchADB(ctx context.Context) {
 }
 
 func (m *Manager) onADB(list []adb.Device) {
+	if m.discover != nil {
+		m.discover.UpdateDevices(list)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.adbReady = map[string]adb.Device{}

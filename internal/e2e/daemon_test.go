@@ -211,7 +211,7 @@ func TestDaemon(t *testing.T) {
 	var logs bytes.Buffer
 	var logMu sync.Mutex
 	start := func() *exec.Cmd {
-		cmd := exec.Command(bin, "-dir", dir, "-root", dev, "-grace", "4s", "-control", sock)
+		cmd := exec.Command(bin, "-dir", dir, "-root", dev, "-grace", "4s", "-control", sock, "-no-mdns", "-no-scan")
 		cmd.Env = append(os.Environ(),
 			"ANDROID_ADB_SERVER_PORT="+strconv.Itoa(ln.Addr().(*net.TCPAddr).Port),
 			"HOME="+tmp) // private lock file: do not collide with a real daemon

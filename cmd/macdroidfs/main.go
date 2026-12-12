@@ -45,6 +45,8 @@ func main() {
 	flag.BoolVar(&cfg.ReadOnly, "ro", false, "mount read-only")
 	flag.BoolVar(&cfg.KeepMacMetadata, "keep-mac-metadata", false, "store ._* and .DS_Store files on the device instead of in memory")
 	flag.BoolVar(&cfg.KeepPTPCamerad, "keep-ptpcamerad", false, "MTP: do not stop macOS's camera helper when it holds the device")
+	flag.BoolVar(&cfg.NoMDNS, "no-mdns", false, "do not discover ADB devices over mDNS on the local network")
+	flag.BoolVar(&cfg.NoSubnetScan, "no-scan", false, "do not scan local subnets for ADB devices on port 5555")
 	flag.BoolVar(&cfg.Open, "open", false, "open each volume in Finder when it is mounted")
 	flag.BoolVar(&cfg.Trace, "trace", false, "log every NFS request")
 	flag.StringVar(&controlPath, "control", "", "serve status and commands on this Unix socket (used by the MacDroidFS app)")

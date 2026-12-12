@@ -9,7 +9,10 @@ instead of hanging; when the device comes back, the volume recovers on its own.
 Two transports:
 
 - **ADB** (USB or Wi-Fi) is the primary one: faster and more reliable, but the
-  device must have "USB debugging" enabled.
+  device must have "USB debugging" enabled. Network devices are discovered
+  automatically via mDNS (`_adb-tls-connect._tcp` and `_adb._tcp`) and local
+  subnet scanning (port 5555, starting from the default-gateway subnet outward
+  from the host IP).
 - **MTP** is the fallback: selecting "File transfer" on the device is enough.
 
 In `auto` mode (the default) a device is mounted over ADB if ADB can see it,
@@ -41,6 +44,8 @@ The daemon waits for devices and mounts each one at `~/MacDroidFS/<model>`.
 | `-ro` | off | read-only |
 | `-keep-mac-metadata` | off | write `._*` and `.DS_Store` to the device |
 | `-keep-ptpcamerad` | off | MTP: do not kill the system `ptpcamerad`, even if it holds the device |
+| `-no-mdns` | off | ADB: do not discover devices over mDNS on the local network |
+| `-no-scan` | off | ADB: do not scan local subnets for devices on port 5555 |
 | `-open` | off | open the volume in Finder after mounting |
 | `-trace` | off | log every NFS request |
 | `-control <socket>` | none | serve status and commands on a Unix socket (see below) |

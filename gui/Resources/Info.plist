@@ -28,6 +28,13 @@
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_adb-tls-connect._tcp</string>
+		<string>_adb._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>MacDroidFS discovers and connects to Android devices over ADB on your local network.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

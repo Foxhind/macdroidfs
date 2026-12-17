@@ -18,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Foxhind/macdroidfs/internal/adb"
 	"github.com/Foxhind/macdroidfs/internal/control"
+	"github.com/Foxhind/macdroidfs/internal/device"
 	"github.com/Foxhind/macdroidfs/internal/mount"
 )
 
@@ -27,8 +29,9 @@ import (
 // the connection as its stdin/stdout. Unplugging the device kills the agent
 // and withdraws the announcement, which is what a pulled cable looks like.
 type fakeADB struct {
-	ln    net.Listener
-	agent string
+	ln     net.Listener
+	agent  string
+	legacy bool
 
 	mu       sync.Mutex
 	present  bool
@@ -119,8 +122,15 @@ func (f *fakeADB) handle(c net.Conn) {
 		}
 		switch {
 		case svc == "exec:getprop ro.product.cpu.abi":
-			io.WriteString(c, "OKAYarm64-v8a\n")
-		case strings.HasPrefix(svc, "exec:/data/local/tmp/macdroidfs-agent-"):
+			if f.legacy {
+				io.WriteString(c, "FAIL"+block("closed"))
+			} else {
+				io.WriteString(c, "OKAYarm64-v8a\n")
+			}
+		case f.legacy && strings.HasPrefix(svc, "shell:if abi=$(getprop "):
+			io.WriteString(c, "OKAYlinux aarch64\r\n/\r\nYandex Plum EVT2")
+		case !f.legacy && strings.HasPrefix(svc, "exec:/data/local/tmp/macdroidfs-agent-"),
+			f.legacy && strings.HasPrefix(svc, "shell:stty raw -echo </dev/tty && exec /data/local/tmp/macdroidfs-agent-"):
 			io.WriteString(c, "OKAY")
 			// Hand the socket itself to the agent, so that no goroutine
 			// of this (file-system-using) process sits in the data path.
@@ -138,6 +148,49 @@ func (f *fakeADB) handle(c net.Conn) {
 		}
 	}
 	c.Close()
+}
+
+func TestLegacyADB(t *testing.T) {
+	tmp := t.TempDir()
+	agent := filepath.Join(tmp, "agent")
+	if out, err := exec.Command("go", "build", "-o", agent, "github.com/Foxhind/macdroidfs/cmd/macdroidfs-agent").CombinedOutput(); err != nil {
+		t.Fatalf("build agent: %v\n%s", err, out)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeADB{ln: ln, agent: agent, present: true, legacy: true}
+	go fake.serve()
+	defer ln.Close()
+	defer fake.setPresent(false)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := &adb.Client{Addr: ln.Addr().String()}
+	for _, root := range []string{"", tmp} {
+		be := device.NewADBBackend(client, fakeSerial, root, device.DefaultOptions())
+		if err := be.Connect(ctx); err != nil {
+			t.Fatalf("connect with root %q: %v", root, err)
+		}
+		defer be.Disconnect()
+		want := "/"
+		if root != "" {
+			want, err = filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := be.Root(); got != want {
+			t.Errorf("root = %q, want %q", got, want)
+		}
+		if got := be.Model(); got != "Яндекс Станция Лайт 2" {
+			t.Errorf("model = %q, want Яндекс Станция Лайт 2", got)
+		}
+		if info, err := be.Stat(""); err != nil || !info.IsDir() {
+			t.Errorf("stat %s: %+v, %v", want, info, err)
+		}
+	}
 }
 
 func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {

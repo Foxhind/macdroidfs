@@ -277,6 +277,8 @@ func (c *Client) Open(ctx context.Context, serial, service string) (net.Conn, er
 	if err != nil {
 		return nil, err
 	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	if err := request(conn, "host:transport:"+serial); err != nil {
 		conn.Close()
 		return nil, err
@@ -285,19 +287,39 @@ func (c *Client) Open(ctx context.Context, serial, service string) (net.Conn, er
 		conn.Close()
 		return nil, err
 	}
+	if !stop() {
+		conn.Close()
+		return nil, ctx.Err()
+	}
 	return conn, nil
 }
 
 // Exec runs a shell command on the device and returns its raw output. The
 // whole call is bounded by timeout.
 func (c *Client) Exec(ctx context.Context, serial, cmd string, timeout time.Duration) (string, error) {
-	conn, err := c.Open(ctx, serial, "exec:"+cmd)
+	return c.command(ctx, serial, "exec:"+cmd, timeout)
+}
+
+// Shell runs a command through the legacy shell service, which may add CRs
+// to line endings. Use it for text when the device does not offer exec:.
+func (c *Client) Shell(ctx context.Context, serial, cmd string, timeout time.Duration) (string, error) {
+	return c.command(ctx, serial, "shell:"+cmd, timeout)
+}
+
+func (c *Client) command(ctx context.Context, serial, service string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := c.Open(ctx, serial, service)
 	if err != nil {
 		return "", err
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(timeout))
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	out, err := io.ReadAll(io.LimitReader(conn, 1<<20))
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	return string(out), err
 }
 
@@ -308,6 +330,8 @@ func (c *Client) Push(ctx context.Context, serial, remote string, mode uint32, d
 		return err
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 
 	var buf []byte
 	packet := func(id string, body []byte) {

@@ -39,7 +39,7 @@ func main() {
 	var stdinLifeline bool
 	flag.StringVar(&cfg.Mode, "mode", "auto", "transport: adb, mtp, or auto (adb when the device offers it, else mtp)")
 	flag.StringVar(&cfg.Serial, "s", "", "only mount the device with this serial")
-	flag.StringVar(&cfg.Root, "root", "/sdcard", "directory on the device to mount (adb only)")
+	flag.StringVar(&cfg.Root, "root", "", "directory on the device to mount (ADB; automatic if omitted)")
 	flag.StringVar(&cfg.MountDir, "dir", filepath.Join(home, "MacDroidFS"), "where mount points are created")
 	flag.DurationVar(&cfg.Grace, "grace", 10*time.Second, "keep a mount this long after its device disconnects")
 	flag.BoolVar(&cfg.ReadOnly, "ro", false, "mount read-only")

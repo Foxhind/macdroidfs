@@ -44,12 +44,14 @@ type conn struct {
 // Backend is a reconnectable handle to one device. While disconnected every
 // operation returns ErrOffline immediately.
 type Backend struct {
-	dial    DialFunc
-	rootReq string
-	opt     Options
+	dial          DialFunc
+	rootReq       string
+	deviceDetails func() (root, model string)
+	opt           Options
 
 	mu    sync.RWMutex
 	cur   *conn
+	model string
 	epoch atomic.Uint64
 }
 
@@ -81,11 +83,20 @@ func (b *Backend) Connect(ctx context.Context) error {
 	}
 	hctx, cancel := context.WithTimeout(ctx, b.opt.MetaTimeout)
 	defer cancel()
+	rootReq := b.rootReq
+	var model string
+	if b.deviceDetails != nil {
+		defaultRoot, detectedModel := b.deviceDetails()
+		if rootReq == "" {
+			rootReq = defaultRoot
+		}
+		model = detectedModel
+	}
 	var e proto.Enc
-	e.Str(b.rootReq)
+	e.Str(rootReq)
 	out, err := sess[0].Call(hctx, proto.OpHello, e.B)
 	if err != nil {
-		return fail(fmt.Errorf("agent handshake for %q: %w", b.rootReq, err))
+		return fail(fmt.Errorf("agent handshake for %q: %w", rootReq, err))
 	}
 	d := proto.Dec{B: out}
 	ver, _, root := d.U32(), d.U32(), d.Str()
@@ -95,6 +106,7 @@ func (b *Backend) Connect(ctx context.Context) error {
 	c := &conn{meta: sess[0], data: sess[1], root: root, down: make(chan struct{})}
 	b.mu.Lock()
 	b.cur = c
+	b.model = model
 	b.epoch.Add(1)
 	b.mu.Unlock()
 	go func() {
@@ -150,6 +162,13 @@ func (b *Backend) Online() bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.cur != nil
+}
+
+// Model reports the model identified on the device, if known.
+func (b *Backend) Model() string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.model
 }
 
 // Root is the resolved remote root of the current connection.

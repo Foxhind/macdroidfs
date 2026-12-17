@@ -18,6 +18,11 @@ Two transports:
 In `auto` mode (the default) a device is mounted over ADB if ADB can see it,
 otherwise over MTP.
 
+When the ADB `exec:` ABI query is unavailable, macdroidfs tries the legacy
+ADB shell. Embedded Linux devices without Android properties use `uname -m`
+to select the agent. This path requires a shell with `stty`, a writable and
+executable `/data/local/tmp`, and ADB file transfer to install the agent.
+
 ## Running
 
 MTP needs libusb (`brew install libusb pkg-config`); without it you can build
@@ -38,7 +43,7 @@ The daemon waits for devices and mounts each one at `~/MacDroidFS/<model>`.
 |---|---|---|
 | `-mode auto\|adb\|mtp` | `auto` | which transport to use |
 | `-s <serial>` | all devices | mount only one device |
-| `-root <path>` | `/sdcard` | which device directory to expose (ADB only) |
+| `-root <path>` | `/sdcard`, or `/` on embedded Linux without `/sdcard` | which device directory to expose (ADB only) |
 | `-dir <path>` | `~/MacDroidFS` | where to create mount points |
 | `-grace <duration>` | `10s` | how long to keep the volume after the connection is lost |
 | `-ro` | off | read-only |

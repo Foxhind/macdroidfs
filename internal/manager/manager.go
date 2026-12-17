@@ -286,8 +286,7 @@ func (m *Manager) reconcileLocked() {
 		key := "adb:" + serial
 		present[key] = true
 		if m.units[key] == nil {
-			dialer := &device.ADBDialer{ADB: m.adb, Serial: serial}
-			be := device.NewBackend(dialer.Dial, m.cfg.Root, device.DefaultOptions())
+			be := device.NewADBBackend(m.adb, serial, m.cfg.Root, device.DefaultOptions())
 			m.startUnitLocked(key, strings.ReplaceAll(d.Model, "_", " "), serial, be)
 		}
 	}
@@ -377,19 +376,25 @@ func sanitize(s string) string {
 	return strings.Trim(s, ".- ")
 }
 
-// startUnitLocked creates a unit. With a nil backend the caller sets one
-// and starts the unit itself.
-func (m *Manager) startUnitLocked(key, model, id string, be backend) *unit {
-	name := sanitize(model)
+func (m *Manager) mountPointLocked(key, model, id string) (name, point string) {
+	name = sanitize(model)
 	if name == "" {
 		name = sanitize(id)
 	}
-	point := filepath.Join(m.cfg.MountDir, name)
+	point = filepath.Join(m.cfg.MountDir, name)
 	for _, other := range m.units {
-		if other.point == point {
+		if other.key != key && other.point == point {
 			point = filepath.Join(m.cfg.MountDir, name+" "+sanitize(id))
+			break
 		}
 	}
+	return name, point
+}
+
+// startUnitLocked creates a unit. With a nil backend the caller sets one
+// and starts the unit itself.
+func (m *Manager) startUnitLocked(key, model, id string, be backend) *unit {
+	name, point := m.mountPointLocked(key, model, id)
 	transport, _, _ := strings.Cut(key, ":")
 	u := &unit{
 		m:         m,
@@ -410,6 +415,19 @@ func (m *Manager) startUnitLocked(key, model, id string, be backend) *unit {
 		go u.run()
 	}
 	return u
+}
+
+func (u *unit) setDetectedModel(model string) {
+	if model == "" {
+		return
+	}
+	u.m.mu.Lock()
+	defer u.m.mu.Unlock()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	name, point := u.m.mountPointLocked(u.key, model, u.serial)
+	u.model, u.point = model, point
+	u.log.SetPrefix(u.m.cfg.Log.Prefix() + "[" + name + "] ")
 }
 
 func (u *unit) setPresent(p bool) {
@@ -545,6 +563,9 @@ func (u *unit) run() {
 				if mounted {
 					u.log.Printf("reconnected; %s is live again", u.point)
 				} else {
+					if be, ok := u.be.(*device.Backend); ok {
+						u.setDetectedModel(be.Model())
+					}
 					u.log.Printf("connected (exporting %s)", u.be.Root())
 				}
 			}
